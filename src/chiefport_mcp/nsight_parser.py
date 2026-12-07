@@ -31,13 +31,11 @@ def _pick_float(row: dict[str, Any], keys: tuple[str, ...]) -> float | None:
             raw = str(row[k]).replace(",", "").replace("%", "").strip()
             try:
                 value = float(raw)
-                if not math.isfinite(value):
-                    raise ValueError(f"Non-finite numeric value in report: {raw}")
-                return value
             except ValueError:
-                if raw.lower() in {"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
-                    raise
                 continue
+            if not math.isfinite(value):
+                raise ValueError(f"Non-finite numeric value in report: {raw}")
+            return value
     return None
 
 def _load_json_or_jsonl_objects(path: Path) -> list[dict[str, Any]]:

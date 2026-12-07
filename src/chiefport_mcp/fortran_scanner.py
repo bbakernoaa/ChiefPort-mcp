@@ -19,9 +19,6 @@ _SAVE_RE = re.compile(r"(?:\bsave\b|\bdata\s+[a-zA-Z0-9_]+\s*/)", re.IGNORECASE)
 _COMMON_EQ_RE = re.compile(r"\b(common|equivalence)\b", re.IGNORECASE)
 _ALLOC_PTR_RE = re.compile(r"\b(allocatable|pointer)\b", re.IGNORECASE)
 _ASSUMED_SIZE_RE = re.compile(r"\((?:[^()]*?,\s*)?\*\s*\)")
-_NON_ONE_LOWER_BOUND_RE = re.compile(
-    r"\((?:[^()]*?,\s*)?(-?\d+|[a-zA-Z_][a-zA-Z0-9_+-]*)\s*:\s*[^,:()]+",
-)
 _IEEE_INTRINSIC_RE = re.compile(
     r"\b(ieee_arithmetic|ieee_exceptions|ieee_features|ieee_is_nan|ieee_is_finite|ieee_value|isnan)\b",
     re.IGNORECASE,
@@ -65,6 +62,75 @@ def extract_subroutine_block(source: str, subroutine_name: str) -> str:
         raise ValueError(f"Subroutine or function '{subroutine_name}' not found.")
     return "\n".join(collected)
 
+def _enclosing_module_specification(source: str, subroutine_name: str) -> str:
+    """Return only the specification of the module enclosing the target routine."""
+    joined = _CONTINUATION_RE.sub(" ", _COMMENT_RE.sub("", source))
+    target = subroutine_name.strip().lower()
+    in_module = False
+    in_specification = False
+    specification: list[str] = []
+    for line in joined.splitlines():
+        start = _SUB_START_RE.match(line)
+        if start and start.group(2).lower() == target:
+            return "\n".join(specification) if in_module else ""
+        if re.match(r"^\s*end\s*module\b", line, re.IGNORECASE):
+            in_module = False
+            in_specification = False
+            specification = []
+        elif re.match(r"^\s*module\s+(?!procedure\b|subroutine\b|function\b)[a-z][a-z0-9_]*\s*$", line, re.IGNORECASE):
+            in_module = True
+            in_specification = True
+            specification = []
+        elif in_module and re.match(r"^\s*contains\b", line, re.IGNORECASE):
+            in_specification = False
+        elif in_specification:
+            specification.append(line)
+    return ""
+
+
+def _declared_lower_bounds(line: str) -> list[str]:
+    """Extract explicit lower bounds from each parenthesized array dimension."""
+    bounds: list[str] = []
+    depth = 0
+    start = 0
+    groups: list[str] = []
+    for i, char in enumerate(line):
+        if char == "(":
+            if depth == 0:
+                start = i + 1
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                groups.append(line[start:i])
+    for group in groups:
+        parts: list[str] = []
+        level = 0
+        start = 0
+        for i, char in enumerate(group):
+            if char == "(":
+                level += 1
+            elif char == ")":
+                level -= 1
+            elif char == "," and level == 0:
+                parts.append(group[start:i])
+                start = i + 1
+        parts.append(group[start:])
+        for part in parts:
+            level = 0
+            for i, char in enumerate(part):
+                if char == "(":
+                    level += 1
+                elif char == ")":
+                    level -= 1
+                elif char == ":" and level == 0:
+                    lower = part[:i].strip()
+                    if lower and lower != "1":
+                        bounds.append(lower)
+                    break
+    return bounds
+
+
 def audit_fortran_file(path: Path, subroutine_name: str) -> dict[str, Any]:
     """Scan a Fortran subroutine for C++/Kokkos interop, indexing, and IEEE 754 floating-point hazards."""
     if not path.is_file():
@@ -82,20 +148,18 @@ def audit_fortran_file(path: Path, subroutine_name: str) -> dict[str, Any]:
     reduction_ops: set[str] = set()
     has_implicit_none = bool(_IMPLICIT_NONE_RE.search(block))
 
-    no_comments_full = _COMMENT_RE.sub("", raw)
-    if re.search(r"\bmodule\b", no_comments_full, re.IGNORECASE):
-        module_prefix = no_comments_full.split(lines[0])[0]
-        if not has_implicit_none and _IMPLICIT_NONE_RE.search(module_prefix):
-            has_implicit_none = True
-        for mod_line in module_prefix.splitlines():
-            m_mod_use = _USE_MOD_RE.match(mod_line)
-            if m_mod_use:
-                mname = m_mod_use.group(1)
-                ml = mname.lower()
-                if ml in {"ieee_arithmetic", "ieee_exceptions", "ieee_features"}:
-                    ieee_features.add(ml)
-                elif ml != "iso_c_binding" and mname not in used_modules:
-                    used_modules.append(mname)
+    module_prefix = _enclosing_module_specification(raw, subroutine_name)
+    if not has_implicit_none and _IMPLICIT_NONE_RE.search(module_prefix):
+        has_implicit_none = True
+    for mod_line in module_prefix.splitlines():
+        m_mod_use = _USE_MOD_RE.match(mod_line)
+        if m_mod_use:
+            mname = m_mod_use.group(1)
+            ml = mname.lower()
+            if ml in {"ieee_arithmetic", "ieee_exceptions", "ieee_features"}:
+                ieee_features.add(ml)
+            elif ml != "iso_c_binding" and mname not in used_modules:
+                used_modules.append(mname)
 
     if not has_implicit_none:
         hazards.append(
@@ -134,10 +198,7 @@ def audit_fortran_file(path: Path, subroutine_name: str) -> dict[str, Any]:
                         "detail": f"Assumed-size array '*' in `{line.strip()}` requires explicit extent parameters across iso_c_binding.",
                     }
                 )
-            for m_lb in _NON_ONE_LOWER_BOUND_RE.finditer(line):
-                lb = m_lb.group(1).strip()
-                if lb != "1":
-                    non_one_bounds.append(lb)
+            non_one_bounds.extend(_declared_lower_bounds(line))
 
             if _ALLOC_PTR_RE.search(line):
                 hazards.append(

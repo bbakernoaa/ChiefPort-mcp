@@ -227,6 +227,8 @@ def init_session(
     now = datetime.now(timezone.utc).isoformat()
     if campaign_id:
         camp = load_campaign(campaign_id)
+        if Path(camp["project_path"]).resolve() != proj or camp["target"] != profile.name:
+            raise ValueError("Campaign project path and target must match the session.")
         camp["sessions"][session_id] = {"registered_at": now}
         save_campaign(campaign_id, camp)
 

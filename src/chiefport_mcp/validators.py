@@ -296,6 +296,7 @@ def verify_evidence(
             if stats_summary is not None:
                 normalized["stats_jsonl_path"] = stats_summary["source_file"]
                 normalized["top_rows"] = stats_summary["top_rows"]
+                normalized["profile_rows"] = stats_summary["all_rows"]
             return (
                 True,
                 f"Fortran CPU baseline verified ({runtime_ms:.2f} ms, fp_mode={parsed.fp_mode}).",
@@ -305,19 +306,20 @@ def verify_evidence(
         if stage == "hotspot":
             parsed = HotspotEvidence.model_validate(evidence)
             pct = parsed.pct_total_time
-            base_rows = state.get("evidence", {}).get("baseline", {}).get("top_rows", [])
+            baseline = state.get("evidence", {}).get("baseline", {})
+            base_rows = baseline.get("profile_rows", baseline.get("top_rows", []))
             matched_row: dict[str, Any] | None = None
             if base_rows:
                 target_l = parsed.kernel_name.lower()
-                for row in base_rows:
-                    if target_l in row["name"].lower() or row["name"].lower() in target_l:
-                        matched_row = row
-                        break
+                matches = [row for row in base_rows if row["name"].lower() == target_l]
+                if len(matches) > 1:
+                    return False, f"Kernel '{parsed.kernel_name}' is ambiguous in the profile.", {}
+                matched_row = matches[0] if matches else None
                 if matched_row is None:
                     known = ", ".join(r["name"] for r in base_rows[:5])
                     return (
                         False,
-                        f"Kernel '{parsed.kernel_name}' not found in baseline Nsight JSONL top rows ({known}).",
+                        f"Kernel '{parsed.kernel_name}' not found in baseline Nsight JSONL rows ({known}).",
                         {},
                     )
                 if pct is None:
