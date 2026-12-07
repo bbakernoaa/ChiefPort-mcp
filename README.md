@@ -1,19 +1,58 @@
-# OMD Repository Template
+# ChiefPort-mcp
 
-Getting all the right files in the right place can be a pain. 
-This is a simple template repository that you can use to ensure you have all the right files present in your repo.
+**ChiefPort-mcp** is a stateful finite-state-machine (FSM) Model Context Protocol (MCP) gatekeeper server for **Fortran-to-Modern (C++/Kokkos)** HPC porting workflows.
 
-## Files you need
+It coordinates a clean three-way separation of concerns:
 
-These should be at the top level of your repository:
+1. **`nsight` (`OMD-skills`)**: Collects CPU (`--trace=osrt,nvtx`) and GPU (`--trace=cuda,nvtx,osrt`) profiles and exports structured `nsys stats --format json` / `jsonl` summary files.
+2. **`chiefport-mcp` (this server)**: Owns session/campaign state, deterministic artifact verification, Fortran static interop/IEEE auditing, CPU + GPU portability checks, 3-strike loop breaking, and cross-session porting memory (`findings_log.jsonl`).
+3. **`omd-mcp` (Read-Only API & Reference Docs)**: Queried strictly during the `translation` stage for read-only Kokkos API signatures, headers, and C++ idioms.
 
-* `README.md` - The `README.md` file should have a short section at the bottom
-  called "DISCLAIMER", with a really brief statement saying that code is provided on an "as is" basis, and the user assumes responsibility for its use.
-* `LICENSE` - The text of the `Apache 2.0` license.
-* `DISCLAIMER` - Disclaimer 
-   
-## License
+---
 
-This project is part of NOAA-EMC Ecosystem. 
+## Key Capabilities
 
-See LICENSE and DISCLAIMER for details.
+- **7-Stage Evidence-Gated FSM**: `baseline` -> `hotspot` -> `interop_audit` -> `translation` -> `correctness` -> `perf_validation` -> `complete`.
+- **Zero-Trust Nsight JSON / JSONL Parsing**: Directly parses `nsys stats --format json` and `--format jsonl` (`cuda_gpu_kern_sum:base`, `cuda_gpu_mem_time_sum`, `nvtx_sum`, `osrt_sum`), verifying SHA-256 hashes and `mtime` freshness against modified source files.
+- **CPU + GPU Performance Portability**: Rejects hardcoded device spaces (`Kokkos::CudaSpace`, `Kokkos::Cuda`, raw CUDA calls), enforces `>= 1` Host (`Serial`/`OpenMP`/`Threads`) and `>= 1` Device (`CUDA`/`HIP`/`SYCL`) backend in correctness, requires `>= 0.80x` CPU parity alongside GPU speedup, and flags PCIe H2D/D2H copy traps (`> 25%` transfer overhead).
+- **Strict IEEE 754 Verification**: Audits Fortran subroutines for `ieee_arithmetic`, precision kinds, and reductions; blocks `-ffast-math`/`--use_fast_math`/`-fp-model=fast`/`--ftz=true`; enforces explicit FMA contraction flags (`-ffp-contract=off`, `-fp-model=strict`, `--fmad=false`); checks `Max ULP` and `NaN`/`Inf` safety; and guarantees apples-to-apples `fp_mode` benchmark comparisons.
+- **Multi-Kernel Campaigns & Portable View Registry**: Tracks shared `Kokkos::DualView` and `create_mirror_view_and_copy` buffers across subroutine boundaries.
+- **Cross-Chat Discovery & 3-Strike Loop Breaker**: Provides `list_sessions` and `list_campaigns` for resuming work across sessions and injects targeted stage hints after 3 consecutive gate rejections.
+
+---
+
+## Quick Start
+
+```bash
+uv sync --extra dev
+uv run pytest -v
+uv run chiefport-mcp
+```
+
+## MCP Client Configuration
+
+See `mcp.example.json` for configuring `chiefport-mcp` alongside `omd-mcp`:
+
+```json
+{
+  "mcpServers": {
+    "chiefport-mcp": {
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/TO/ChiefPort-mcp", "run", "chiefport-mcp"],
+      "env": {
+        "CHIEFPORT_HOME": "~/.chiefport"
+      }
+    },
+    "omd-mcp": {
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/TO/OMD-mcp", "run", "omd-mcp"]
+    }
+  }
+}
+```
+
+## Exposed MCP Tools (13)
+
+- **Session Lifecycle & Gates**: `init_session`, `list_sessions`, `get_status`, `audit_fortran_subroutine`, `submit_evidence`, `reset_stage`, `export_report`
+- **Multi-Kernel Campaigns**: `init_campaign`, `list_campaigns`, `get_campaign_status`, `register_portable_view`
+- **Institutional Porting Memory**: `log_finding`, `search_past_findings`
