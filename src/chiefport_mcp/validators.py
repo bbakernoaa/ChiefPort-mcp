@@ -189,7 +189,17 @@ def _checked_runtime(provided: float | None, summary: dict[str, Any]) -> float:
     return actual
 
 
+def _audit_freshness(state: dict[str, Any]) -> None:
+    audit = state.get("evidence", {}).get("interop_audit")
+    if audit:
+        path = resolve_project_path(state, audit["fortran_file"])
+        expected = audit.get("fortran_sha256")
+        if not path.is_file() or not expected or sha256_file(path) != expected:
+            raise ValueError("Audited Fortran source changed or is missing; reset to interop_audit and re-audit.")
+
+
 def _translation_freshness(state: dict[str, Any]) -> int:
+    _audit_freshness(state)
     translation = state.get("evidence", {}).get("translation", {})
     hashes = translation.get("source_sha256", {})
     for raw_path in translation.get("modified_files", []):
@@ -322,8 +332,10 @@ def verify_evidence(
                         f"Kernel '{parsed.kernel_name}' not found in baseline Nsight JSONL rows ({known}).",
                         {},
                     )
-                if pct is None:
-                    pct = float(matched_row["pct_time"])
+                measured_pct = float(matched_row["pct_time"])
+                if pct is not None and not math.isclose(pct, measured_pct, rel_tol=0, abs_tol=0.01):
+                    return False, "pct_total_time disagrees with the baseline profile.", {}
+                pct = measured_pct
 
             if pct is None or not (0.0 < pct <= 100.0):
                 return False, "pct_total_time (0 < pct <= 100) is required.", {}
@@ -369,6 +381,7 @@ def verify_evidence(
                 )
             normalized = parsed.model_dump()
             normalized["fortran_file"] = str(f_path)
+            normalized["fortran_sha256"] = sha256_file(f_path)
             normalized["audit"] = audit
             return (
                 True,
@@ -377,6 +390,7 @@ def verify_evidence(
             )
 
         if stage == "translation":
+            _audit_freshness(state)
             parsed = TranslationEvidence.model_validate(evidence)
             marker_found = False
             interop_found = False

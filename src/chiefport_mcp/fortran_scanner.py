@@ -146,7 +146,9 @@ def audit_fortran_file(path: Path, subroutine_name: str) -> dict[str, Any]:
     ieee_features: set[str] = set()
     real_kinds: set[str] = set()
     reduction_ops: set[str] = set()
-    has_implicit_none = bool(_IMPLICIT_NONE_RE.search(block))
+    # Internal procedures have their own scope; their declarations cannot affect the host.
+    own_scope = re.split(r"^\s*contains\b", block, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)[0]
+    has_implicit_none = bool(_IMPLICIT_NONE_RE.search(own_scope))
 
     module_prefix = _enclosing_module_specification(raw, subroutine_name)
     if not has_implicit_none and _IMPLICIT_NONE_RE.search(module_prefix):

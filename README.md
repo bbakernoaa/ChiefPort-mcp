@@ -42,6 +42,18 @@ uv run pytest -v
 uv run chiefport-mcp
 ```
 
+## Development checks
+
+Install the Git hook once after installing the development dependencies:
+
+```bash
+pre-commit install
+```
+
+Before committing, run `python -m pytest -q` and `pre-commit run --all-files`.
+CI runs both checks on Python 3.11 and 3.12. The pre-commit hook also runs
+Python compilation checks and the test suite.
+
 ## IEEE 754 and evidence requirements
 
 Provide the Fortran compiler flags for the baseline and the host and device
@@ -59,7 +71,8 @@ as elapsed wall-clock milliseconds (including GPU synchronization and transfers)
 The server compares those elapsed measurements; Nsight API and kernel totals
 are diagnostics, not elapsed wall time. GPU kernel totals are checked against
 `gpu_runtime_ms` if both are supplied. Changes to translated source require resetting and
-revalidating the translation stage before submitting new evidence. Existing
+revalidating the translation stage before submitting new evidence. Changes to
+the audited Fortran source require resetting to `interop_audit` and re-auditing. Existing
 sessions created before source hashes were recorded must also reset translation.
 
 These gates validate supplied flags, metrics, and files; they do not run builds,

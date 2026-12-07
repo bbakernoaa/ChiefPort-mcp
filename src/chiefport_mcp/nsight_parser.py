@@ -84,7 +84,9 @@ def parse_nsys_stats_jsonl(path: Path, top_n: int = 10) -> dict[str, Any]:
         time_ms = _pick_float(obj, _TIME_MS_KEYS)
         if time_ms is None and time_ns is not None:
             time_ms = time_ns / 1e6
-        if not name or time_ms is None or time_ms < 0:
+        if time_ms is not None and time_ms < 0:
+            raise ValueError(f"Negative timing value in {path.name}: {time_ms}")
+        if not name or time_ms is None:
             continue
 
         pct = _pick_float(obj, _PCT_KEYS)
