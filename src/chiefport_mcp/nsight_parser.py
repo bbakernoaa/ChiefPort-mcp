@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,13 @@ def _pick_float(row: dict[str, Any], keys: tuple[str, ...]) -> float | None:
         if k in row and row[k] is not None:
             raw = str(row[k]).replace(",", "").replace("%", "").strip()
             try:
-                return float(raw)
+                value = float(raw)
+                if not math.isfinite(value):
+                    raise ValueError(f"Non-finite numeric value in report: {raw}")
+                return value
             except ValueError:
+                if raw.lower() in {"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
+                    raise
                 continue
     return None
 

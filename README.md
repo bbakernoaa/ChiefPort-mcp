@@ -42,6 +42,26 @@ uv run pytest -v
 uv run chiefport-mcp
 ```
 
+## IEEE 754 and evidence requirements
+
+Provide the Fortran compiler flags for the baseline and the host and device
+compiler flags for correctness and performance. Strict mode requires explicit
+FMA contraction controls; the IEEE FMA mode permits FMA but still rejects
+known unsafe math flags. The floating-point mode must match across the baseline,
+correctness, and performance stages. Correctness requires explicit confirmation
+of NaN/Inf checks and preserved subnormals. Performance must meet CPU parity
+and show a GPU speedup when a GPU is tested.
+
+Parsed profile runtimes take precedence over manual measurements; if both are
+provided, they must agree. Changes to translated source require resetting and
+revalidating the translation stage before submitting new evidence. Existing
+sessions created before source hashes were recorded must also reset translation.
+
+These gates validate supplied flags, metrics, and files; they do not run builds,
+inspect compiler invocations, or prove IEEE 754 compliance independently. A test
+log, when supplied, is checked for presence and freshness rather than interpreted.
+Use actual build and test records and independently verify the target hardware.
+
 ## MCP Client Configuration
 
 See `mcp.example.json` for configuring `chiefport-mcp` alongside `omd-mcp`:

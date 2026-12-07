@@ -1,4 +1,5 @@
 import re
+import math
 from pathlib import Path
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -41,7 +42,7 @@ class BaselineEvidence(_StrictEvidence):
     stats_jsonl_path: str | None = None
     baseline_runtime_ms: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     fp_mode: Literal["ieee754_strict", "ieee754_fma"] = "ieee754_strict"
-    compiler_flags_fortran: str | None = None
+    compiler_flags_fortran: str = Field(min_length=1)
     cpu_threads: int | None = Field(default=None, gt=0)
     _no_bool = field_validator("baseline_runtime_ms", mode="before")(_reject_bool_as_float)
     _no_bool_int = field_validator("cpu_threads", mode="before")(_reject_bool_as_int)
@@ -79,7 +80,7 @@ class IEEE754Compliance(_StrictEvidence):
     compiler_flags_host: str = Field(min_length=1)
     compiler_flags_device: str | None = None
     nan_inf_checked: bool = Field(strict=True)
-    subnormals_preserved: bool = Field(default=True, strict=True)
+    subnormals_preserved: bool = Field(strict=True)
     has_parallel_reductions: bool = Field(default=False, strict=True)
     relaxed_ieee_reason: str | None = None
 
@@ -116,9 +117,8 @@ class CorrectnessEvidence(_StrictEvidence):
 
 class PerfValidationEvidence(_StrictEvidence):
     fp_mode: Literal["ieee754_strict", "ieee754_fma"] = "ieee754_strict"
-    compiler_flags_perf: str | None = None
-    allow_fp_mode_mismatch: bool = Field(default=False, strict=True)
-    fp_mode_mismatch_note: str | None = None
+    compiler_flags_perf: str = Field(min_length=1)
+    compiler_flags_device_perf: str | None = None
 
     cpu_report_path: str = Field(min_length=1)
     cpu_stats_jsonl_path: str | None = None
@@ -174,7 +174,27 @@ def _find_forbidden_ieee_flags(flags: str, profile: TargetProfile) -> list[str]:
 
 def _has_any_flag(flags: str, required_any: tuple[str, ...]) -> bool:
     lowered = flags.lower()
-    return any(tok.lower() in lowered for tok in required_any)
+    conflicts = ("-ffp-contract=fast", "-ffp-contract=on", "--fmad=true", "-fmad=true")
+    return not any(flag in lowered for flag in conflicts) and any(tok.lower() in lowered for tok in required_any)
+
+def _checked_runtime(provided: float | None, summary: dict[str, Any]) -> float:
+    actual = float(summary["total_time_ms"])
+    if not math.isfinite(actual) or actual <= 0:
+        raise ValueError("Profile runtime must be finite and positive.")
+    if provided is not None and not math.isclose(provided, actual, rel_tol=1e-6, abs_tol=1e-9):
+        raise ValueError("Provided runtime disagrees with parsed profile runtime.")
+    return actual
+
+
+def _translation_freshness(state: dict[str, Any]) -> int:
+    translation = state.get("evidence", {}).get("translation", {})
+    hashes = translation.get("source_sha256", {})
+    for raw_path in translation.get("modified_files", []):
+        path = resolve_project_path(state, raw_path)
+        if not path.is_file() or raw_path not in hashes or sha256_file(path) != hashes[raw_path]:
+            raise ValueError("Translated source changed since validation; reset to translation and revalidate.")
+    return int(translation.get("max_source_mtime_ns", 0))
+
 
 def _scan_portability_and_ieee_issues(
     stripped_cpp: str,
@@ -239,6 +259,9 @@ def verify_evidence(
                         {},
                     )
 
+            if parsed.fp_mode == "ieee754_strict" and not _has_any_flag(parsed.compiler_flags_fortran, profile.strict_host_fma_off_flags):
+                return False, "Strict baseline requires explicit FMA-off/strict compiler flags without conflicts.", {}
+
             report = resolve_project_path(state, parsed.report_path)
             if not report.is_file() or report.stat().st_size == 0:
                 return False, f"Baseline report missing or empty: {report}", {}
@@ -253,8 +276,7 @@ def verify_evidence(
             runtime_ms = parsed.baseline_runtime_ms
             if jsonl_path is not None:
                 stats_summary = parse_nsys_stats_jsonl(jsonl_path)
-                if runtime_ms is None:
-                    runtime_ms = float(stats_summary["total_time_ms"])
+                runtime_ms = _checked_runtime(runtime_ms, stats_summary)
 
             if runtime_ms is None or runtime_ms <= 0:
                 return (
@@ -403,6 +425,7 @@ def verify_evidence(
                 )
 
             normalized = parsed.model_dump()
+            normalized["source_sha256"] = {path: sha256_file(Path(path)) for path in resolved_files}
             normalized["modified_files"] = resolved_files
             normalized["max_source_mtime_ns"] = max_source_mtime_ns
             normalized["portability_advisories"] = portability_advisories
@@ -417,6 +440,11 @@ def verify_evidence(
                 return False, "build_passed must be true before advancing.", {}
 
             ieee = parsed.ieee754_compliance
+            baseline_mode = state.get("evidence", {}).get("baseline", {}).get("fp_mode")
+            if baseline_mode and ieee.ieee_strict_mode != (baseline_mode == "ieee754_strict"):
+                return False, "Correctness IEEE mode must match the baseline floating-point mode.", {}
+            if ieee.ieee_strict_mode and any(flag in (ieee.compiler_flags_host + " " + (ieee.compiler_flags_device or "")).lower() for flag in ("-ffp-contract=fast", "-ffp-contract=on", "--fmad=true", "-fmad=true")):
+                return False, "Conflicting FMA-enabling flags are incompatible with strict IEEE mode.", {}
             if ieee.nan_inf_checked is not True:
                 return (
                     False,
@@ -470,6 +498,9 @@ def verify_evidence(
 
             tested_hosts = [b for b in canonical_backends if b in _HOST_SET]
             tested_devices = [b for b in canonical_backends if b in _DEVICE_SET]
+
+            if tested_devices and not (ieee.compiler_flags_device and ieee.compiler_flags_device.strip()):
+                return False, "Device compiler flags are required when testing GPU backends.", {}
 
             if not tested_hosts:
                 return (
@@ -533,9 +564,7 @@ def verify_evidence(
                 else profile.pointwise_max_ulp
             )
 
-            max_src_mtime = int(
-                state.get("evidence", {}).get("translation", {}).get("max_source_mtime_ns", 0)
-            )
+            max_src_mtime = _translation_freshness(state)
             normalized = parsed.model_dump()
             normalized["backends_tested"] = canonical_backends
             normalized["host_backends_tested"] = tested_hosts
@@ -564,7 +593,11 @@ def verify_evidence(
                             f"Field '{fm.name}' max_ulp_error ({fm.max_ulp_error} ULP) exceeds IEEE 754 cap ({effective_ulp_cap} ULP).",
                             {},
                         )
-                    if fm.abs_tolerance > effective_abs_cap and fm.rel_tolerance is None:
+                    if (fm.max_rel_error is None) != (fm.rel_tolerance is None):
+                        return False, f"Field '{fm.name}' requires both relative error and tolerance.", {}
+                    if fm.rel_tolerance is not None and fm.rel_tolerance > profile.max_rel_tolerance:
+                        return False, f"Field '{fm.name}' relative tolerance exceeds profile cap.", {}
+                    if fm.abs_tolerance > effective_abs_cap:
                         return (
                             False,
                             f"Field '{fm.name}' abs_tolerance ({fm.abs_tolerance:.3e}) exceeds IEEE 754 cap "
@@ -632,6 +665,8 @@ def verify_evidence(
                     f"max_abs_error ({parsed.max_abs_error:.3e}) exceeds tolerance ({parsed.tolerance:.3e}).",
                     {},
                 )
+            if (parsed.max_rel_error is None) != (parsed.rel_tolerance is None):
+                return False, "Both relative error and tolerance are required.", {}
             if parsed.max_rel_error is not None and parsed.rel_tolerance is not None:
                 if parsed.rel_tolerance > profile.max_rel_tolerance:
                     return (
@@ -667,31 +702,34 @@ def verify_evidence(
                         {},
                     )
 
+            if parsed.gpu_report_path and not (parsed.compiler_flags_device_perf and parsed.compiler_flags_device_perf.strip()):
+                return False, "Device performance compiler flags are required for GPU validation.", {}
+            if parsed.compiler_flags_device_perf:
+                bad_device = _find_forbidden_ieee_flags(parsed.compiler_flags_device_perf, profile)
+                if bad_device:
+                    return False, f"Non-IEEE 754 performance device flags: {', '.join(bad_device)}.", {}
+            if parsed.fp_mode == "ieee754_strict":
+                if not _has_any_flag(parsed.compiler_flags_perf, profile.strict_host_fma_off_flags):
+                    return False, "Strict performance requires explicit host FMA-off/strict flags.", {}
+                if parsed.gpu_report_path and not _has_any_flag(parsed.compiler_flags_device_perf or "", profile.strict_device_fma_off_flags):
+                    return False, "Strict performance requires explicit device FMA-off/strict flags.", {}
+
             base_fp_mode = baseline_ev.get("fp_mode", "ieee754_strict")
-            if parsed.fp_mode != base_fp_mode and not parsed.allow_fp_mode_mismatch:
+            if parsed.fp_mode != base_fp_mode:
                 return (
                     False,
                     f"Apples-to-apples IEEE 754 mismatch: Stage 1 baseline used `fp_mode='{base_fp_mode}'`, "
-                    f"but perf_validation submitted `fp_mode='{parsed.fp_mode}'`. Match baseline FP contract or "
-                    "pass `allow_fp_mode_mismatch=True` with `fp_mode_mismatch_note`.",
-                    {},
-                )
-            if parsed.allow_fp_mode_mismatch and not (
-                parsed.fp_mode_mismatch_note and parsed.fp_mode_mismatch_note.strip()
-            ):
-                return (
-                    False,
-                    "`fp_mode_mismatch_note` is required when `allow_fp_mode_mismatch=True`.",
+                    f"but perf_validation submitted `fp_mode='{parsed.fp_mode}'`. Match the baseline FP contract.",
                     {},
                 )
 
             correctness_ev = state.get("evidence", {}).get("correctness", {})
             cpu_only_env = bool(correctness_ev.get("cpu_only_environment", False))
-            max_src_mtime = int(
-                state.get("evidence", {}).get("translation", {}).get("max_source_mtime_ns", 0)
-            )
+            max_src_mtime = _translation_freshness(state)
             base_report = resolve_project_path(state, str(baseline_ev["report_path"]))
             base_sha = baseline_ev.get("report_sha256")
+            if not base_report.is_file() or not base_sha or sha256_file(base_report) != base_sha:
+                return False, "Baseline report changed or is missing; recreate baseline evidence.", {}
             base_ms = float(baseline_ev["baseline_runtime_ms"])
 
             # --- 1. Validate CPU (Kokkos Host vs. Fortran CPU baseline) ---
@@ -728,8 +766,7 @@ def verify_evidence(
                         "cpu_stats_jsonl_path is older than modified source files; re-export CPU JSONL.",
                         {},
                     )
-                if cpu_ms is None:
-                    cpu_ms = float(cpu_jsonl_summary["total_time_ms"])
+                cpu_ms = _checked_runtime(cpu_ms, cpu_jsonl_summary)
 
             if cpu_ms is None or cpu_ms <= 0:
                 return (
@@ -808,8 +845,7 @@ def verify_evidence(
                             "gpu_kern_jsonl_path is older than modified source files; re-export GPU JSONL.",
                             {},
                         )
-                    if gpu_ms is None:
-                        gpu_ms = float(kern_summary["total_time_ms"])
+                    gpu_ms = _checked_runtime(gpu_ms, kern_summary)
 
                 if gpu_ms is None or gpu_ms <= 0:
                     return (
@@ -819,12 +855,16 @@ def verify_evidence(
                     )
 
                 gpu_speedup = base_ms / gpu_ms
+                if gpu_speedup <= 1.0:
+                    return False, f"GPU runtime does not improve on baseline ({gpu_speedup:.2f}x).", {}
 
                 mem_summary: dict[str, Any] | None = None
                 transfer_overhead_pct = 0.0
                 if parsed.gpu_mem_jsonl_path:
                     mem_path = resolve_project_path(state, parsed.gpu_mem_jsonl_path)
                     mem_summary = parse_nsys_memcpy_jsonl(mem_path)
+                    if max_src_mtime and mem_summary["mtime_ns"] < max_src_mtime:
+                        return False, "GPU memcpy profile is older than modified source files.", {}
                     hd_ms = float(mem_summary["host_device_transfer_ms"])
                     denom = gpu_ms + hd_ms
                     transfer_overhead_pct = (100.0 * hd_ms / denom) if denom > 0 else 0.0

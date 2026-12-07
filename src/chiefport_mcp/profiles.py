@@ -100,7 +100,7 @@ KOKKOS_PROFILE = TargetProfile(
                 "stats_jsonl_path (str, optional): nsys stats --format jsonl file (auto-extracts runtime)",
                 "baseline_runtime_ms (float, optional if stats_jsonl_path provided): Fortran CPU baseline runtime in ms",
                 "fp_mode (str, default 'ieee754_strict'): 'ieee754_strict' (FMA off) or 'ieee754_fma' (IEEE + FMA)",
-                "compiler_flags_fortran (str, optional): Fortran compiler flags (checked against non-IEEE fast-math)",
+                "compiler_flags_fortran (str, required): IEEE-compatible Fortran flags; strict mode requires explicit FMA-off control",
                 "cpu_threads (int, optional): OpenMP/MPI ranks or threads used in Fortran CPU baseline",
             ],
         },
@@ -162,7 +162,7 @@ KOKKOS_PROFILE = TargetProfile(
             "tools_to_use": ["chiefport-mcp:log_finding"],
             "required_evidence": [
                 "build_passed (bool): true if compilation succeeded",
-                "ieee754_compliance (dict, REQUIRED): {ieee_strict_mode (bool), compiler_flags_host (str), compiler_flags_device (str|None), nan_inf_checked (bool), has_parallel_reductions (bool)}",
+                "ieee754_compliance (dict, REQUIRED): {ieee_strict_mode (bool), compiler_flags_host (str), compiler_flags_device (str|None), nan_inf_checked (bool), subnormals_preserved (bool), has_parallel_reductions (bool)}",
                 "backends_tested (list[str], REQUIRED): >=1 CPU backend (Serial/OpenMP/Threads) AND >=1 GPU backend (CUDA/HIP/SYCL) unless cpu_only_environment=True",
                 "max_abs_error / tolerance (and optional max_ulp_error) OR fields (list[dict]): scalar or per-field IEEE error bounds",
                 "test_log_path (str, optional): path to verification output log (checked for mtime freshness)",
@@ -171,15 +171,16 @@ KOKKOS_PROFILE = TargetProfile(
         "perf_validation": {
             "instruction": (
                 "Validate performance on BOTH CPU (Kokkos Host vs. Fortran CPU baseline) AND GPU using `nsys` JSONL exports. "
-                "Declare `fp_mode` ('ieee754_strict' or 'ieee754_fma') and optional `compiler_flags_perf`—non-IEEE fast-math "
+                "Declare `fp_mode` ('ieee754_strict' or 'ieee754_fma') and `compiler_flags_perf` plus `compiler_flags_device_perf` for GPU builds—non-IEEE fast-math "
                 "flags (`-ffast-math`, `--use_fast_math`, `-fp-model=fast`) are strictly forbidden so speedups remain IEEE 754 compliant "
                 "and apples-to-apples with Stage 1."
             ),
             "tools_to_use": ["nsight (OMD-skills)", "chiefport-mcp:log_finding"],
             "required_evidence": [
-                "fp_mode (str, default 'ieee754_strict'): 'ieee754_strict' or 'ieee754_fma' (must match baseline unless allow_fp_mode_mismatch=True)",
-                "compiler_flags_perf (str, optional): optimization flags used for perf build (checked to block non-IEEE fast-math)",
+                "fp_mode (str, default 'ieee754_strict'): 'ieee754_strict' or 'ieee754_fma' (must match baseline)",
+                "compiler_flags_perf (str, required): host optimization flags for the performance build",
                 "cpu_report_path (str): path to CPU Nsight report or stats .jsonl for Kokkos Host build",
+                "compiler_flags_device_perf (str, required for GPU): device performance build flags",
                 "cpu_runtime_ms (float, optional if cpu_stats_jsonl_path provided): Kokkos CPU runtime in ms",
                 "gpu_report_path (str, required unless cpu_only_environment=True): path to GPU Nsight report or .jsonl",
                 "gpu_kern_jsonl_path / gpu_mem_jsonl_path (str, optional): GPU kernel & memcpy JSONL summaries",

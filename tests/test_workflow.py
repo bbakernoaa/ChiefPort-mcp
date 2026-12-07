@@ -151,6 +151,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
                     "compiler_flags_host": "-O2 -fopenmp",
                     "compiler_flags_device": "-O2 --fmad=false --prec-div=true --prec-sqrt=true --ftz=false",
                     "nan_inf_checked": True,
+                    "subnormals_preserved": True,
                     "has_parallel_reductions": False,
                 },
                 "backends_tested": ["OpenMP", "CUDA"],
@@ -171,6 +172,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
                     "compiler_flags_host": "-O2 -ffp-contract=off",
                     "compiler_flags_device": "-O3 --use_fast_math --fmad=false",
                     "nan_inf_checked": True,
+                    "subnormals_preserved": True,
                     "has_parallel_reductions": False,
                 },
                 "backends_tested": ["OpenMP", "CUDA"],
@@ -191,6 +193,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
                     "compiler_flags_host": "-O2 -ffp-contract=off",
                     "compiler_flags_device": "-O2 --fmad=false --prec-div=true --prec-sqrt=true --ftz=false",
                     "nan_inf_checked": True,
+                    "subnormals_preserved": True,
                     "has_parallel_reductions": False,
                 },
                 "backends_tested": ["OpenMP", "CUDA"],
@@ -260,6 +263,8 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             "advect-s1",
             {
                 "fp_mode": "ieee754_fma",
+                "compiler_flags_perf": "-O2",
+                "compiler_flags_device_perf": "-O2",
                 "cpu_report_path": "reports/kokkos_cpu_good.jsonl",
                 "gpu_report_path": "reports/kokkos_gpu_kern.jsonl",
             },
@@ -273,6 +278,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             {
                 "fp_mode": "ieee754_strict",
                 "compiler_flags_perf": "-O3 -fno-fast-math -ffp-contract=off",
+                "compiler_flags_device_perf": "--fmad=false",
                 "cpu_report_path": "reports/kokkos_cpu_good.jsonl",
                 "cpu_backend": "OpenMP",
                 "gpu_report_path": "reports/kokkos_gpu_kern.jsonl",
@@ -310,7 +316,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
         self.assertTrue(f["loop_breaker_triggered"])
 
         ok = server.submit_evidence(
-            "sess-alpha", {"report_path": "base.nsys-rep", "baseline_runtime_ms": 25.0}
+            "sess-alpha", {"report_path": "base.nsys-rep", "baseline_runtime_ms": 25.0, "compiler_flags_fortran": "-ffp-contract=off"}
         )
         self.assertTrue(ok["advanced"])
         self.assertEqual(len(server.list_sessions(campaign_id="camp-alpha")), 1)
@@ -365,7 +371,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
         )
 
         server.init_session("json-arr-01", str(proj))
-        self.assertTrue(server.submit_evidence("json-arr-01", {"report_path": "reports/base_nvtx.json"})["advanced"])
+        self.assertTrue(server.submit_evidence("json-arr-01", {"report_path": "reports/base_nvtx.json", "compiler_flags_fortran": "-ffp-contract=off"})["advanced"])
         self.assertTrue(server.submit_evidence("json-arr-01", {"kernel_name": "calc_tend", "bottleneck": "memory"})["advanced"])
         self.assertTrue(server.submit_evidence(
             "json-arr-01",
@@ -389,6 +395,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
                     "compiler_flags_host": "-O2 -ffp-contract=off",
                     "compiler_flags_device": "-O2 --fmad=false --prec-div=true --prec-sqrt=true --ftz=false",
                     "nan_inf_checked": True,
+                    "subnormals_preserved": True,
                     "has_parallel_reductions": False,
                 },
                 "backends_tested": ["Serial", "CUDA"],
@@ -402,6 +409,8 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             "json-arr-01",
             {
                 "fp_mode": "ieee754_strict",
+                "compiler_flags_perf": "-ffp-contract=off",
+                "compiler_flags_device_perf": "--fmad=false",
                 "cpu_report_path": "reports/cpu_nvtx.json",
                 "cpu_backend": "Serial",
                 "gpu_report_path": "reports/gpu_kern.json",
