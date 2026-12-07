@@ -603,7 +603,7 @@ def export_report(session_id: str) -> str:
             "| :--- | :--- | :--- |",
         ])
         for r in rejected[-10:]:
-            err_clean = str(r["error"]).replace("|", "\|")
+            err_clean = str(r["error"]).replace("|", "\\|")
             lines.append(f"| #{r['attempt']} | `{r['stage']}` | {err_clean} |")
         lines.append("")
 

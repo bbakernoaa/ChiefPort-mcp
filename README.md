@@ -23,6 +23,19 @@ It coordinates a clean three-way separation of concerns:
 
 ## Quick Start
 
+With Python 3.11 or later, create a virtual environment and install the project
+and its development dependencies:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+python -m pytest -v
+chiefport-mcp
+```
+
+Alternatively, with `uv`:
+
 ```bash
 uv sync --extra dev
 uv run pytest -v
