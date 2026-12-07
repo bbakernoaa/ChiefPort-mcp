@@ -26,13 +26,13 @@ def setup_state(tmp_path):
     report(tmp_path / 'base.json', 100)
     report(tmp_path / 'cpu.json', 90)
     report(tmp_path / 'gpu.json', 10)
-    ok, _, base = verify_evidence('baseline', {'report_path': 'base.json', 'compiler_flags_fortran': '-ffp-contract=off'}, {'project_path': str(tmp_path)}, KOKKOS_PROFILE)
+    ok, _, base = verify_evidence('baseline', {'report_path': 'base.json', 'compiler_flags_fortran': '-ffp-contract=off', 'baseline_runtime_ms': 100, 'workload_id': 'benchmark'}, {'project_path': str(tmp_path)}, KOKKOS_PROFILE)
     assert ok
-    return {'project_path': str(tmp_path), 'evidence': {'translation': translation, 'baseline': base, 'correctness': {}}}
+    return {'project_path': str(tmp_path), 'evidence': {'translation': translation, 'baseline': base, 'correctness': {'host_backends_tested': ['OpenMP'], 'device_backends_tested': ['CUDA']}}}
 
 
 def perf(**changes):
-    data = {'cpu_report_path': 'cpu.json', 'gpu_report_path': 'gpu.json', 'compiler_flags_perf': '-ffp-contract=off', 'compiler_flags_device_perf': '--fmad=false'}
+    data = {'cpu_report_path': 'cpu.json', 'gpu_report_path': 'gpu.json', 'workload_id': 'benchmark', 'cpu_runtime_ms': 90, 'gpu_end_to_end_runtime_ms': 10, 'compiler_flags_perf': '-ffp-contract=off', 'compiler_flags_device_perf': '--fmad=false'}
     data.update(changes)
     return data
 
@@ -53,7 +53,7 @@ def test_nonfinite_report_timing_rejected(tmp_path, value):
 def test_slow_gpu_is_rejected(tmp_path):
     state = setup_state(tmp_path)
     report(tmp_path / 'gpu.json', 200)
-    assert not verify_evidence('perf_validation', perf(), state, KOKKOS_PROFILE)[0]
+    assert not verify_evidence('perf_validation', perf(gpu_end_to_end_runtime_ms=200), state, KOKKOS_PROFILE)[0]
 
 
 @pytest.mark.parametrize('stage', ['correctness', 'perf_validation'])
@@ -65,14 +65,9 @@ def test_modified_source_after_translation_rejects_old_evidence(tmp_path, stage)
     assert not verify_evidence(stage, data, state, KOKKOS_PROFILE)[0]
 
 
-@pytest.mark.parametrize('stage,override', [('baseline', {'baseline_runtime_ms': 1000}), ('perf_validation', {'cpu_runtime_ms': 1}), ('perf_validation', {'gpu_runtime_ms': 1})])
-def test_reported_runtime_cannot_override_parsed_timing(tmp_path, stage, override):
+def test_kernel_runtime_cannot_override_parsed_profile(tmp_path):
     state = setup_state(tmp_path)
-    if stage == 'baseline':
-        data = {'report_path': 'base.json', 'compiler_flags_fortran': '-ffp-contract=off', **override}
-    else:
-        data = perf(**override)
-    assert not verify_evidence(stage, data, state, KOKKOS_PROFILE)[0]
+    assert not verify_evidence('perf_validation', perf(gpu_runtime_ms=1), state, KOKKOS_PROFILE)[0]
 
 
 def test_strict_baseline_cannot_be_tested_in_relaxed_mode(tmp_path):
@@ -90,12 +85,12 @@ def test_conflicting_fma_flags_are_rejected(tmp_path):
 
 def test_baseline_requires_compiler_flag_evidence(tmp_path):
     report(tmp_path / 'base.json', 100)
-    assert not verify_evidence('baseline', {'report_path': 'base.json'}, {'project_path': str(tmp_path)}, KOKKOS_PROFILE)[0]
+    assert not verify_evidence('baseline', {'report_path': 'base.json', 'baseline_runtime_ms': 100, 'workload_id': 'benchmark'}, {'project_path': str(tmp_path)}, KOKKOS_PROFILE)[0]
 
 
 def test_strict_baseline_requires_explicit_fma_control(tmp_path):
     report(tmp_path / 'base.json', 100)
-    assert not verify_evidence('baseline', {'report_path': 'base.json', 'compiler_flags_fortran': '-O2'}, {'project_path': str(tmp_path)}, KOKKOS_PROFILE)[0]
+    assert not verify_evidence('baseline', {'report_path': 'base.json', 'compiler_flags_fortran': '-O2', 'baseline_runtime_ms': 100, 'workload_id': 'benchmark'}, {'project_path': str(tmp_path)}, KOKKOS_PROFILE)[0]
 
 
 def test_performance_requires_ieee_compiler_flag_evidence(tmp_path):

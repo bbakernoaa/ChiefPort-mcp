@@ -39,6 +39,7 @@ def _reject_bool_as_int(v: Any) -> Any:
 
 class BaselineEvidence(_StrictEvidence):
     report_path: str = Field(min_length=1)
+    workload_id: str = Field(min_length=1)
     stats_jsonl_path: str | None = None
     baseline_runtime_ms: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     fp_mode: Literal["ieee754_strict", "ieee754_fma"] = "ieee754_strict"
@@ -116,6 +117,7 @@ class CorrectnessEvidence(_StrictEvidence):
     _no_bool_int = field_validator("max_ulp_error", mode="before")(_reject_bool_as_int)
 
 class PerfValidationEvidence(_StrictEvidence):
+    workload_id: str = Field(min_length=1)
     fp_mode: Literal["ieee754_strict", "ieee754_fma"] = "ieee754_strict"
     compiler_flags_perf: str = Field(min_length=1)
     compiler_flags_device_perf: str | None = None
@@ -168,7 +170,7 @@ def _find_forbidden_ieee_flags(flags: str, profile: TargetProfile) -> list[str]:
     lowered = flags.lower()
     hits: list[str] = []
     for bad in profile.forbidden_non_ieee_flags:
-        if bad in lowered:
+        if (re.search(r"(?<!\S)-ftz(?!\S)", lowered) if bad == "-ftz" else bad in lowered):
             hits.append(bad)
     return hits
 
@@ -276,12 +278,12 @@ def verify_evidence(
             runtime_ms = parsed.baseline_runtime_ms
             if jsonl_path is not None:
                 stats_summary = parse_nsys_stats_jsonl(jsonl_path)
-                runtime_ms = _checked_runtime(runtime_ms, stats_summary)
+                _checked_runtime(None, stats_summary)
 
             if runtime_ms is None or runtime_ms <= 0:
                 return (
                     False,
-                    "Provide baseline_runtime_ms > 0 or a valid stats_jsonl_path (`nsys stats --format jsonl`).",
+                    "Provide baseline_runtime_ms > 0 as elapsed time for the named workload.",
                     {},
                 )
 
@@ -723,7 +725,13 @@ def verify_evidence(
                     {},
                 )
 
+            if parsed.workload_id != baseline_ev.get("workload_id"):
+                return False, "Performance workload_id must match the baseline workload.", {}
             correctness_ev = state.get("evidence", {}).get("correctness", {})
+            if parsed.cpu_backend not in correctness_ev.get("host_backends_tested", []):
+                return False, "CPU performance backend was not tested for correctness.", {}
+            if parsed.gpu_report_path and parsed.gpu_backend not in correctness_ev.get("device_backends_tested", []):
+                return False, "GPU performance backend was not tested for correctness.", {}
             cpu_only_env = bool(correctness_ev.get("cpu_only_environment", False))
             max_src_mtime = _translation_freshness(state)
             base_report = resolve_project_path(state, str(baseline_ev["report_path"]))
@@ -766,12 +774,12 @@ def verify_evidence(
                         "cpu_stats_jsonl_path is older than modified source files; re-export CPU JSONL.",
                         {},
                     )
-                cpu_ms = _checked_runtime(cpu_ms, cpu_jsonl_summary)
+                _checked_runtime(None, cpu_jsonl_summary)
 
             if cpu_ms is None or cpu_ms <= 0:
                 return (
                     False,
-                    "Provide cpu_runtime_ms > 0 or cpu_stats_jsonl_path (`nsys stats --format jsonl`) for the Kokkos CPU build.",
+                    "Provide cpu_runtime_ms > 0 as elapsed time for the named workload.",
                     {},
                 )
 
@@ -847,14 +855,16 @@ def verify_evidence(
                         )
                     gpu_ms = _checked_runtime(gpu_ms, kern_summary)
 
-                if gpu_ms is None or gpu_ms <= 0:
+                if parsed.gpu_mem_jsonl_path and (gpu_ms is None or gpu_ms <= 0):
                     return (
                         False,
-                        "Provide gpu_runtime_ms > 0 or gpu_kern_jsonl_path (`nsys stats --report cuda_gpu_kern_sum --format jsonl`).",
+                        "Transfer analysis requires gpu_runtime_ms > 0 or gpu_kern_jsonl_path.",
                         {},
                     )
 
-                gpu_speedup = base_ms / gpu_ms
+                if parsed.gpu_end_to_end_runtime_ms is None:
+                    return False, "Provide gpu_end_to_end_runtime_ms for the same named workload.", {}
+                gpu_speedup = base_ms / parsed.gpu_end_to_end_runtime_ms
                 if gpu_speedup <= 1.0:
                     return False, f"GPU runtime does not improve on baseline ({gpu_speedup:.2f}x).", {}
 
@@ -881,18 +891,6 @@ def verify_evidence(
                             {},
                         )
 
-                e2e_speedup: float | None = None
-                if parsed.gpu_end_to_end_runtime_ms is not None:
-                    e2e_speedup = base_ms / parsed.gpu_end_to_end_runtime_ms
-                    if gpu_speedup > 1.0 and e2e_speedup < 1.0 and not parsed.allow_transfer_regression:
-                        return (
-                            False,
-                            f"End-to-end GPU regression detected: isolated kernel speedup is {gpu_speedup:.2f}x, "
-                            f"but end-to-end runtime ({parsed.gpu_end_to_end_runtime_ms:.2f} ms) is slower than baseline "
-                            f"({base_ms:.2f} ms, {e2e_speedup:.2f}x). Eliminate redundant host-device transfers.",
-                            {},
-                        )
-
                 if parsed.allow_transfer_regression and not (
                     parsed.transfer_regression_note and parsed.transfer_regression_note.strip()
                 ):
@@ -907,8 +905,7 @@ def verify_evidence(
                 normalized["gpu_runtime_ms"] = gpu_ms
                 normalized["gpu_speedup"] = gpu_speedup
                 normalized["speedup"] = gpu_speedup
-                if e2e_speedup is not None:
-                    normalized["gpu_end_to_end_speedup"] = e2e_speedup
+                normalized["gpu_end_to_end_speedup"] = gpu_speedup
                 if kern_summary is not None:
                     normalized["gpu_kern_jsonl_path"] = kern_summary["source_file"]
                     normalized["top_gpu_kernels"] = kern_summary["top_rows"]
@@ -922,7 +919,7 @@ def verify_evidence(
                     True,
                     f"Dual-target IEEE 754 ({parsed.fp_mode}) performance validated "
                     f"(CPU `{parsed.cpu_backend}`: {cpu_ms:.2f} ms [{cpu_speedup:.2f}x], "
-                    f"GPU `{parsed.gpu_backend or 'GPU'}`: {gpu_ms:.2f} ms [{gpu_speedup:.2f}x]).",
+                    f"GPU `{parsed.gpu_backend or 'GPU'}`: {parsed.gpu_end_to_end_runtime_ms:.2f} ms elapsed [{gpu_speedup:.2f}x]).",
                     normalized,
                 )
 

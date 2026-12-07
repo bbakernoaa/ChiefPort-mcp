@@ -5,7 +5,7 @@ from typing import Any
 _COMMENT_RE = re.compile(r"!.*?$", re.MULTILINE)
 _CONTINUATION_RE = re.compile(r"&\s*\n\s*&?")
 _SUB_START_RE = re.compile(
-    r"^\s*(?:pure\s+|elemental\s+|recursive\s+)*(subroutine|function)\s+([a-zA-Z0-9_]+)",
+    r"^\s*(?:(?:pure|elemental|recursive|impure|module)\s+)*(?:(?:real|integer|logical|complex|character|double\s+precision)(?:\s*\([^)]*\)|\s*\*\s*\d+)?\s+)?(subroutine|function)\s+([a-zA-Z0-9_]+)",
     re.IGNORECASE,
 )
 _SUB_END_RE = re.compile(

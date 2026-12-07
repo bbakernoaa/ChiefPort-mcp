@@ -74,6 +74,8 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             "advect-s1",
             {
                 "report_path": "reports/fortran_cpu_osrt.jsonl",
+                "workload_id": "advect",
+                "baseline_runtime_ms": 80.0,
                 "compiler_flags_fortran": "-O3 -ffast-math",
             },
         )
@@ -85,6 +87,8 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             "advect-s1",
             {
                 "report_path": "reports/fortran_cpu_osrt.jsonl",
+                "workload_id": "advect",
+                "baseline_runtime_ms": 80.0,
                 "fp_mode": "ieee754_strict",
                 "compiler_flags_fortran": "-O2 -ffp-contract=off -fno-unsafe-math-optimizations",
                 "cpu_threads": 16,
@@ -263,6 +267,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             "advect-s1",
             {
                 "fp_mode": "ieee754_fma",
+                "workload_id": "advect",
                 "compiler_flags_perf": "-O2",
                 "compiler_flags_device_perf": "-O2",
                 "cpu_report_path": "reports/kokkos_cpu_good.jsonl",
@@ -277,6 +282,8 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             "advect-s1",
             {
                 "fp_mode": "ieee754_strict",
+                "workload_id": "advect",
+                "cpu_runtime_ms": 75.0,
                 "compiler_flags_perf": "-O3 -fno-fast-math -ffp-contract=off",
                 "compiler_flags_device_perf": "--fmad=false",
                 "cpu_report_path": "reports/kokkos_cpu_good.jsonl",
@@ -296,6 +303,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
         self.assertIn("## IEEE 754 Numerical Correctness (CPU + GPU)", report)
         self.assertIn("Max ULP", report)
         self.assertIn("Floating-Point Contract:", report)
+        self.assertIn("10.80 | **7.41x**", report)
 
     def test_list_discovery_three_strike_loop_breaker_and_security(self) -> None:
         proj = self.project_dir
@@ -316,7 +324,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
         self.assertTrue(f["loop_breaker_triggered"])
 
         ok = server.submit_evidence(
-            "sess-alpha", {"report_path": "base.nsys-rep", "baseline_runtime_ms": 25.0, "compiler_flags_fortran": "-ffp-contract=off"}
+            "sess-alpha", {"report_path": "base.nsys-rep", "workload_id": "bench", "baseline_runtime_ms": 25.0, "compiler_flags_fortran": "-ffp-contract=off"}
         )
         self.assertTrue(ok["advanced"])
         self.assertEqual(len(server.list_sessions(campaign_id="camp-alpha")), 1)
@@ -371,7 +379,7 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
         )
 
         server.init_session("json-arr-01", str(proj))
-        self.assertTrue(server.submit_evidence("json-arr-01", {"report_path": "reports/base_nvtx.json", "compiler_flags_fortran": "-ffp-contract=off"})["advanced"])
+        self.assertTrue(server.submit_evidence("json-arr-01", {"report_path": "reports/base_nvtx.json", "workload_id": "tendency", "baseline_runtime_ms": 50.0, "compiler_flags_fortran": "-ffp-contract=off"})["advanced"])
         self.assertTrue(server.submit_evidence("json-arr-01", {"kernel_name": "calc_tend", "bottleneck": "memory"})["advanced"])
         self.assertTrue(server.submit_evidence(
             "json-arr-01",
@@ -409,6 +417,9 @@ class TestChiefPortV6IEEE754Workflow(unittest.TestCase):
             "json-arr-01",
             {
                 "fp_mode": "ieee754_strict",
+                "workload_id": "tendency",
+                "cpu_runtime_ms": 45.0,
+                "gpu_end_to_end_runtime_ms": 5.0,
                 "compiler_flags_perf": "-ffp-contract=off",
                 "compiler_flags_device_perf": "--fmad=false",
                 "cpu_report_path": "reports/cpu_nvtx.json",

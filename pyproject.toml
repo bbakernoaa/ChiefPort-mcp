@@ -5,7 +5,7 @@ description = "Stateful Fortran-to-Modern IEEE-754 & CPU+GPU performance-portabl
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.12.0",
+    "mcp>=1.12.0,<2",
     "pydantic>=2.0.0",
 ]
 

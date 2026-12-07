@@ -558,17 +558,15 @@ def export_report(session_id: str) -> str:
             f"- **Floating-Point Contract:** Baseline `{ev['baseline'].get('fp_mode', 'ieee754_strict')}` vs. "
             f"Ported `{pv.get('fp_mode', 'ieee754_strict')}`",
             "",
-            "| Execution Target | Backend | Runtime (ms) | Speedup vs. Fortran CPU | Notes |",
+            "| Execution Target | Backend | Elapsed runtime (ms) | Speedup vs. Fortran CPU | Notes |",
             "| :--- | :--- | :--- | :--- | :--- |",
             f"| **Fortran Baseline** | CPU | {base_ms:.2f} | 1.00x | `{ev['baseline']['report_path']}` |",
             f"| **Kokkos CPU Host** | `{pv.get('cpu_backend', 'OpenMP')}` | {cpu_ms:.2f} | **{cpu_spd:.2f}x** | `{pv['cpu_report_path']}` |",
         ])
-        if pv.get("gpu_runtime_ms") is not None:
-            gpu_ms = float(pv["gpu_runtime_ms"])
+        if pv.get("gpu_end_to_end_runtime_ms") is not None:
+            gpu_ms = float(pv["gpu_end_to_end_runtime_ms"])
             gpu_spd = float(pv["gpu_speedup"])
             gpu_note = f"`{pv['gpu_report_path']}`"
-            if pv.get("gpu_end_to_end_speedup") is not None:
-                gpu_note += f" (E2E: {float(pv['gpu_end_to_end_speedup']):.2f}x)"
             lines.append(
                 f"| **Kokkos GPU Device** | `{pv.get('gpu_backend', 'CUDA')}` | {gpu_ms:.2f} | **{gpu_spd:.2f}x** | {gpu_note} |"
             )

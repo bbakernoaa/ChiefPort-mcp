@@ -52,8 +52,13 @@ correctness, and performance stages. Correctness requires explicit confirmation
 of NaN/Inf checks and preserved subnormals. Performance must meet CPU parity
 and show a GPU speedup when a GPU is tested.
 
-Parsed profile runtimes take precedence over manual measurements; if both are
-provided, they must agree. Changes to translated source require resetting and
+Provide `workload_id` and `baseline_runtime_ms` for a timed workload. At
+performance validation, use the same workload ID, inputs, iteration count, and
+timing boundaries, and provide `cpu_runtime_ms` and `gpu_end_to_end_runtime_ms`
+as elapsed wall-clock milliseconds (including GPU synchronization and transfers).
+The server compares those elapsed measurements; Nsight API and kernel totals
+are diagnostics, not elapsed wall time. GPU kernel totals are checked against
+`gpu_runtime_ms` if both are supplied. Changes to translated source require resetting and
 revalidating the translation stage before submitting new evidence. Existing
 sessions created before source hashes were recorded must also reset translation.
 
