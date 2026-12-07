@@ -14,6 +14,7 @@ _SUB_END_RE = re.compile(
 )
 _IMPLICIT_NONE_RE = re.compile(r"\bimplicit\s+none\b", re.IGNORECASE)
 _USE_MOD_RE = re.compile(r"^\s*use(?:\s*,\s*(?:non_)?intrinsic\s*::|\s+::|\s+)\s*([a-zA-Z0-9_]+)", re.IGNORECASE)
+_INITIALIZED_LOCAL_RE = re.compile(r"::.*(?<![<>=/])=(?!=)")
 _SAVE_RE = re.compile(r"(?:\bsave\b|\bdata\s+[a-zA-Z0-9_]+\s*/)", re.IGNORECASE)
 _COMMON_EQ_RE = re.compile(r"\b(common|equivalence)\b", re.IGNORECASE)
 _ALLOC_PTR_RE = re.compile(r"\b(allocatable|pointer)\b", re.IGNORECASE)
@@ -147,7 +148,7 @@ def audit_fortran_file(path: Path, subroutine_name: str) -> dict[str, Any]:
                     }
                 )
 
-        if _SAVE_RE.search(line):
+        if _SAVE_RE.search(line) or (_INITIALIZED_LOCAL_RE.search(line) and not re.search(r"\bparameter\b", line, re.IGNORECASE)):
             hazards.append(
                 {
                     "code": "persistent_save_state",

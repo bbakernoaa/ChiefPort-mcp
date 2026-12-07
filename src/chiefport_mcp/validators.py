@@ -59,6 +59,7 @@ class InteropAuditEvidence(_StrictEvidence):
     subroutine_name: str = Field(min_length=1)
     indexing_strategy: str = Field(min_length=1)
     blocker_mitigation: str | None = None
+    hotspot_mapping: str | None = None
 
 class TranslationEvidence(_StrictEvidence):
     modified_files: list[str] = Field(min_length=1)
@@ -337,6 +338,12 @@ def verify_evidence(
 
         if stage == "interop_audit":
             parsed = InteropAuditEvidence.model_validate(evidence)
+            hotspot = state.get("evidence", {}).get("hotspot", {}).get("kernel_name", "")
+            symbol = hotspot.lower().strip().rstrip("_")
+            if "_mod_" in symbol:
+                symbol = symbol.rsplit("_mod_", 1)[-1]
+            if symbol != parsed.subroutine_name.lower().rstrip("_") and not (parsed.hotspot_mapping and parsed.hotspot_mapping.strip()):
+                return False, "Audited routine must match the selected hotspot; provide hotspot_mapping for a different label.", {}
             f_path = resolve_project_path(state, parsed.fortran_file)
             audit = audit_fortran_file(f_path, parsed.subroutine_name)
             blockers = [h for h in audit["hazards"] if h["severity"] == "blocker"]
@@ -732,6 +739,12 @@ def verify_evidence(
                 return False, "CPU performance backend was not tested for correctness.", {}
             if parsed.gpu_report_path and parsed.gpu_backend not in correctness_ev.get("device_backends_tested", []):
                 return False, "GPU performance backend was not tested for correctness.", {}
+            log_path = correctness_ev.get("test_log_path")
+            if log_path:
+                log = resolve_project_path(state, log_path)
+                expected = correctness_ev.get("test_log_sha256")
+                if not log.is_file() or not expected or sha256_file(log) != expected:
+                    return False, "Correctness test log changed or is missing; rerun correctness verification.", {}
             cpu_only_env = bool(correctness_ev.get("cpu_only_environment", False))
             max_src_mtime = _translation_freshness(state)
             base_report = resolve_project_path(state, str(baseline_ev["report_path"]))

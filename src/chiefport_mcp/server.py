@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,6 +22,7 @@ from chiefport_mcp.store import (
     save_campaign,
     save_session,
     search_findings,
+    state_lock,
     session_exists,
 )
 from chiefport_mcp.validators import resolve_project_path, verify_evidence
@@ -76,6 +78,13 @@ mcp = FastMCP("chiefport-mcp") if FastMCP is not None else None
 
 def _tool(read_only: bool = False):
     def decorator(fn):
+        if not read_only:
+            original = fn
+            @wraps(original)
+            def locked(*args, **kwargs):
+                with state_lock():
+                    return original(*args, **kwargs)
+            fn = locked
         if mcp is not None:
             if read_only and ToolAnnotations is not None:
                 return mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))(fn)

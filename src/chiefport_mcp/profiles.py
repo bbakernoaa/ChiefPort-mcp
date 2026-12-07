@@ -56,6 +56,7 @@ KOKKOS_PROFILE = TargetProfile(
         "-ofast",
         "-funsafe-math-optimizations",
         "-ffinite-math-only",
+        "-fno-signed-zeros",
         "-fassociative-math",
         "-freciprocal-math",
         "-fp-model=fast",
@@ -131,6 +132,7 @@ KOKKOS_PROFILE = TargetProfile(
             "required_evidence": [
                 "fortran_file (str): path to source .f/.f90/.F90 file",
                 "subroutine_name (str): Fortran subroutine or function name",
+                "hotspot_mapping (str, optional): explain how a differing NVTX/kernel label maps to the audited routine",
                 "indexing_strategy (str): how 1-based or halo bounds map to Kokkos (e.g., 'zero_based_shift', 'OffsetView')",
             ],
         },

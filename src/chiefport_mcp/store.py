@@ -2,6 +2,8 @@ from datetime import datetime, timezone
 import json
 import os
 import re
+import tempfile
+from filelock import FileLock
 from pathlib import Path
 from typing import Any
 
@@ -38,11 +40,22 @@ def _safe_json_path(directory: Path, item_id: str, label: str) -> Path:
         raise ValueError(f"Invalid {label} path for '{item_id}'.")
     return path
 
+def state_lock() -> FileLock:
+    _ensure_dirs()
+    return FileLock(str(_base_dir() / "state.lock"))
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     _ensure_dirs()
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False) as handle:
+            tmp = Path(handle.name)
+            json.dump(payload, handle, indent=2)
+        tmp.replace(path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 def session_exists(session_id: str) -> bool:
     return _safe_json_path(_sessions_dir(), session_id, "session_id").is_file()
