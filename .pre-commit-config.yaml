@@ -1,0 +1,15 @@
+repos:
+  - repo: local
+    hooks:
+      - id: python-compile
+        name: Check Python compilation
+        entry: python -m compileall -q src tests
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: pytest
+        name: Run test suite
+        entry: python -m pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true

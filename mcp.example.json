@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "chiefport-mcp": {
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/TO/ChiefPort-mcp", "run", "chiefport-mcp"],
+      "env": {
+        "CHIEFPORT_HOME": "~/.chiefport"
+      }
+    },
+    "omd-mcp": {
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/TO/OMD-mcp", "run", "omd-mcp"]
+    }
+  }
+}

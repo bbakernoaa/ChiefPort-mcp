@@ -1,0 +1,30 @@
+[project]
+name = "chiefport-mcp"
+version = "1.0.0"
+description = "Stateful Fortran-to-Modern IEEE-754 & CPU+GPU performance-portable HPC porting workflow gatekeeper MCP server"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.12.0,<2",
+    "pydantic>=2.0.0",
+    "filelock>=3.16",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pre-commit>=4.0.0,<5",
+]
+
+[project.scripts]
+chiefport-mcp = "chiefport_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chiefport_mcp"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
