@@ -150,7 +150,7 @@ Use actual build and test records and independently verify the target hardware.
 
 See `mcp.example.json` for configuring `chiefport-mcp` alongside `omd-mcp`, and
 `mcp.example.docker.json` for the containerized variant. Use one or the other:
-listing both serves the same 13 tools twice.
+listing both serves the same 18 tools twice.
 
 ```json
 {
@@ -226,7 +226,7 @@ Add `"protocol": "legacy"` to the entry only if startup is slow. opencode probes
 newer protocol revisions first, and this server answers the probe with an error
 rather than a hang, so the fallback is normally immediate.
 
-## Exposed MCP Tools (13)
+## Exposed MCP Tools (18)
 
 - **Session Lifecycle & Gates**: `init_session`, `list_sessions`, `get_status`, `audit_fortran_subroutine`, `submit_evidence`, `reset_stage`, `export_report`
 - **Multi-Kernel Campaigns**: `init_campaign`, `list_campaigns`, `get_campaign_status`, `register_portable_view`, `configure_checkpoint`, `assign_legacy_session`, `request_round_checkpoint`, `acknowledge_checkpoint`
@@ -245,7 +245,7 @@ While a checkpoint is pending, new sessions and evidence submission are
 blocked. The server cannot independently verify human approval or detect a
 round boundary; the agent remains responsible for both. Evidence validation
 and other approval requirements still apply.
-- **Institutional Porting Memory**: `log_finding`, `search_past_findings`
+- **Institutional Porting Memory**: `log_finding`, `search_past_findings`, `rebuild_findings_projection`
 
 ### Findings and artifact locations
 
