@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 try:
     from mcp.server.fastmcp import FastMCP
@@ -13,8 +14,8 @@ except ImportError:  # pragma: no cover
 from chiefport_mcp.fortran_scanner import audit_fortran_file
 from chiefport_mcp.profiles import STAGES, get_profile
 from chiefport_mcp.store import (
-    append_global_finding,
     campaign_exists,
+    archive_session,
     list_all_campaigns,
     list_all_sessions,
     load_campaign,
@@ -23,6 +24,7 @@ from chiefport_mcp.store import (
     save_session,
     search_findings,
     state_lock,
+    write_findings_projection,
     session_exists,
 )
 from chiefport_mcp.validators import resolve_project_path, verify_evidence
@@ -100,7 +102,126 @@ def _campaign_context(campaign_id: str | None) -> dict[str, Any] | None:
         "campaign_id": camp["campaign_id"],
         "kernel_queue": camp["kernel_queue"],
         "portable_views": camp.get("portable_views", {}),
+        "checkpoint": camp.get("checkpoint", "round"),
+        "batch_size": camp.get("batch_size"),
+        **_checkpoint_state(camp),
     }
+
+
+def _checkpoint_state(camp: dict[str, Any]) -> dict[str, Any]:
+    """Derive the boundary from durable sessions, including after a crash."""
+    reviewed = set(camp.get("checkpoint_reviewed_sessions", []))
+    states = {}
+    for sid, entry in camp.get("sessions", {}).items():
+        if not session_exists(sid):
+            continue
+        state = load_session(sid)
+        if state.get("campaign_id") != camp["campaign_id"]:
+            raise ValueError(f"Session '{sid}' does not belong to campaign '{camp['campaign_id']}'.")
+        assigned = entry.get("kernel_name")
+        recorded = state.get("kernel_name")
+        if assigned and recorded and assigned != recorded:
+            raise ValueError(f"Session '{sid}' kernel does not match campaign assignment.")
+        states[sid] = state
+    completed = [sid for sid, state in states.items() if state.get("stage") == "complete"]
+    unreviewed = [sid for sid in completed if sid not in reviewed]
+    policy = camp.get("checkpoint", "round")
+    assigned = {item.get("kernel_name") for item in camp.get("sessions", {}).values()}
+    all_done = bool(camp.get("kernel_queue")) and set(camp["kernel_queue"]).issubset(assigned) and all(
+        sid in states and states[sid].get("stage") == "complete"
+        for sid in camp.get("sessions", {})
+    )
+    pending = bool(camp.get("checkpoint_manual_pending"))
+    pending |= bool(unreviewed) and (policy == "kernel" or
+        (policy == "batch" and (len(unreviewed) >= camp.get("batch_size", 1) or all_done)) or
+        (policy == "campaign" and all_done))
+    return {"checkpoint_pending": pending, "checkpoint_unreviewed_sessions": unreviewed}
+
+
+def _validate_checkpoint(checkpoint: str, batch_size: int | None) -> None:
+    if checkpoint not in {"kernel", "batch", "round", "campaign"}:
+        raise ValueError("checkpoint must be kernel, batch, round, or campaign.")
+    if checkpoint == "batch":
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("batch checkpoint requires a positive integer batch_size.")
+    elif batch_size is not None:
+        raise ValueError("batch_size is only valid for batch checkpoints.")
+
+
+@_tool()
+def configure_checkpoint(campaign_id: str, checkpoint: str, batch_size: int | None = None) -> dict[str, Any]:
+    """Change the user-selected review frequency without bypassing a pending checkpoint."""
+    _validate_checkpoint(checkpoint, batch_size)
+    camp = load_campaign(campaign_id)
+    if _checkpoint_state(camp)["checkpoint_pending"]:
+        raise ValueError("A checkpoint is pending user approval; resolve it before changing policy.")
+    camp["checkpoint"] = checkpoint
+    camp["batch_size"] = batch_size
+    save_campaign(campaign_id, camp)
+    return {"checkpoint": checkpoint, "batch_size": batch_size, **_checkpoint_state(camp)}
+
+
+@_tool()
+def assign_legacy_session(campaign_id: str, session_id: str, kernel_name: str) -> dict[str, Any]:
+    """Assign a pre-checkpoint session to its queue entry for safe resumption."""
+    camp = load_campaign(campaign_id)
+    entry = camp.get("sessions", {}).get(session_id)
+    if entry is None or not session_exists(session_id):
+        raise ValueError("Existing campaign session not found.")
+    if entry.get("kernel_name"):
+        raise ValueError("Session already has a kernel assignment.")
+    if kernel_name not in camp["kernel_queue"]:
+        raise ValueError("Kernel is not in the campaign queue.")
+    if any(v.get("kernel_name") == kernel_name for v in camp["sessions"].values()):
+        raise ValueError("Kernel is already assigned to another session.")
+    state = load_session(session_id)
+    observed = state.get("evidence", {}).get("hotspot", {}).get("kernel_name")
+    if observed and observed != kernel_name:
+        raise ValueError("Kernel assignment conflicts with recorded hotspot evidence.")
+    entry["kernel_name"] = kernel_name
+    save_campaign(campaign_id, camp)
+    state["kernel_name"] = kernel_name
+    save_session(session_id, state)
+    return {"session_id": session_id, "kernel_name": kernel_name}
+
+
+@_tool()
+def acknowledge_checkpoint(campaign_id: str) -> dict[str, Any]:
+    """Record explicit user approval to proceed past the pending review checkpoint."""
+    camp = load_campaign(campaign_id)
+    state = _checkpoint_state(camp)
+    if not state["checkpoint_pending"]:
+        raise ValueError("No checkpoint is pending.")
+    camp["checkpoint_reviewed_sessions"] = list(dict.fromkeys(
+        camp.get("checkpoint_reviewed_sessions", []) + state["checkpoint_unreviewed_sessions"]
+    ))
+    camp["checkpoint_manual_pending"] = False
+    save_campaign(campaign_id, camp)
+    return {"acknowledged": True, **_checkpoint_state(camp)}
+
+
+@_tool()
+def request_round_checkpoint(campaign_id: str) -> dict[str, Any]:
+    """Mark a round review due after assessment when round checkpoints are selected."""
+    camp = load_campaign(campaign_id)
+    if camp.get("checkpoint", "round") != "round":
+        raise ValueError("Round checkpoints are not selected for this campaign.")
+    camp["checkpoint_manual_pending"] = True
+    save_campaign(campaign_id, camp)
+    return _checkpoint_state(camp)
+
+
+def _completion_next_step(campaign_id: str | None) -> str:
+    if campaign_id:
+        return (
+            "Call export_report, then call get_campaign_status and continue with the "
+            "next approved queued kernel. Resume any existing session for that kernel; "
+            "otherwise initialize a campaign session. Do not pause merely because a "
+            "kernel completed. Check checkpoint_pending and stop until explicit user "
+            "approval and acknowledge_checkpoint if it is true. Stop at "
+            "an approval gate or a blocker requiring user input."
+        )
+    return "Call export_report to generate the final Markdown porting summary."
 
 def _loop_breaker_fields(stage: str, strikes: int) -> dict[str, Any]:
     if strikes < LOOP_BREAKER_THRESHOLD:
@@ -120,6 +241,8 @@ def init_campaign(
     kernel_queue: list[str],
     target: str = "kokkos",
     overwrite: bool = False,
+    checkpoint: str = "round",
+    batch_size: int | None = None,
 ) -> dict[str, Any]:
     """Initialize a multi-kernel Fortran-to-Modern porting campaign with shared CPU/GPU View residency tracking."""
     profile = get_profile(target)
@@ -129,6 +252,9 @@ def init_campaign(
     cleaned_queue = [k.strip() for k in kernel_queue if isinstance(k, str) and k.strip()]
     if not cleaned_queue:
         raise ValueError("kernel_queue must contain at least one subroutine/kernel name.")
+    if len(set(cleaned_queue)) != len(cleaned_queue):
+        raise ValueError("kernel_queue must not contain duplicate kernel names.")
+    _validate_checkpoint(checkpoint, batch_size)
     if not overwrite and campaign_exists(campaign_id):
         raise ValueError(
             f"Campaign '{campaign_id}' already exists. Pass overwrite=True or call get_campaign_status."
@@ -140,6 +266,8 @@ def init_campaign(
         "project_path": str(proj),
         "target": profile.name,
         "kernel_queue": cleaned_queue,
+        "checkpoint": checkpoint,
+        "batch_size": batch_size,
         "sessions": {},
         "portable_views": {},
         "created_at": now,
@@ -166,12 +294,23 @@ def get_campaign_status(campaign_id: str) -> dict[str, Any]:
             pv = st.get("evidence", {}).get("perf_validation", {})
             session_summaries[sid] = {
                 "stage": st["stage"],
-                "kernel_name": st.get("evidence", {}).get("hotspot", {}).get("kernel_name"),
+                "kernel_name": camp["sessions"][sid].get("kernel_name") or st.get("evidence", {}).get("hotspot", {}).get("kernel_name"),
                 "consecutive_failures": int(st.get("consecutive_failures", 0)),
                 "cpu_speedup": pv.get("cpu_speedup"),
                 "gpu_speedup": pv.get("gpu_speedup"),
             }
-    return {**camp, "session_summaries": session_summaries}
+        else:
+            session_summaries[sid] = {
+                "stage": "reserved",
+                "kernel_name": camp["sessions"][sid].get("kernel_name"),
+            }
+    return {
+        **camp,
+        "checkpoint": camp.get("checkpoint", "round"),
+        "batch_size": camp.get("batch_size"),
+        **_checkpoint_state(camp),
+        "session_summaries": session_summaries,
+    }
 
 @_tool()
 def register_portable_view(
@@ -212,6 +351,7 @@ def init_session(
     target: str = "kokkos",
     campaign_id: str | None = None,
     overwrite: bool = False,
+    kernel_name: str | None = None,
 ) -> dict[str, Any]:
     """Initialize a new Fortran-to-Modern porting workflow session (optionally linked to a campaign)."""
     profile = get_profile(target)
@@ -222,6 +362,11 @@ def init_session(
         raise ValueError(
             f"Session '{session_id}' already exists. Pass overwrite=True or call get_status."
         )
+    if overwrite and session_exists(session_id) and load_session(session_id).get("campaign_id"):
+        raise ValueError("Cannot overwrite a campaign-owned session; use reset_stage.")
+
+    if overwrite and session_exists(session_id):
+        archive_session(load_session(session_id))
 
     camp_ctx = _campaign_context(campaign_id)
     now = datetime.now(timezone.utc).isoformat()
@@ -229,12 +374,32 @@ def init_session(
         camp = load_campaign(campaign_id)
         if Path(camp["project_path"]).resolve() != proj or camp["target"] != profile.name:
             raise ValueError("Campaign project path and target must match the session.")
-        camp["sessions"][session_id] = {"registered_at": now}
+        if _checkpoint_state(camp)["checkpoint_pending"]:
+            raise ValueError("Campaign checkpoint is pending user approval.")
+        reserved = camp["sessions"].get(session_id)
+        if reserved and session_exists(session_id):
+            raise ValueError("Campaign sessions cannot be overwritten; use reset_stage.")
+        assigned = {v.get("kernel_name") for sid, v in camp["sessions"].items() if sid != session_id}
+        if None in assigned:
+            raise ValueError("A legacy session has no kernel assignment; resolve it before starting another.")
+        if reserved:
+            if kernel_name is not None and kernel_name != reserved.get("kernel_name"):
+                raise ValueError("Session is reserved for another kernel.")
+            kernel_name = reserved.get("kernel_name")
+        elif kernel_name is None:
+            kernel_name = next((k for k in camp["kernel_queue"] if k not in assigned), None)
+        if kernel_name not in camp["kernel_queue"]:
+            raise ValueError("kernel_name must identify an available kernel in the campaign queue.")
+        if kernel_name in assigned:
+            raise ValueError("Kernel is already assigned to a campaign session.")
+        camp["sessions"][session_id] = {"registered_at": now, "kernel_name": kernel_name}
         save_campaign(campaign_id, camp)
 
     state: dict[str, Any] = {
         "session_id": session_id,
+        "generation_id": uuid4().hex,
         "campaign_id": campaign_id,
+        "kernel_name": kernel_name,
         "project_path": str(proj),
         "target": profile.name,
         "stage": STAGES[0],
@@ -246,9 +411,12 @@ def init_session(
         "findings": [],
     }
     save_session(session_id, state)
+    if overwrite:
+        write_findings_projection(session_id)
     res: dict[str, Any] = {
         "session_id": session_id,
         "campaign_id": campaign_id,
+        "kernel_name": kernel_name,
         "target": profile.name,
         "stage": state["stage"],
         **profile.stage_guidance[state["stage"]],
@@ -298,7 +466,7 @@ def get_status(session_id: str) -> dict[str, Any]:
             "target": state["target"],
             "stage": "complete",
             "rejected_attempt_count": len(state.get("rejected_attempts", [])),
-            "next_step": "Call export_report.",
+            "next_step": _completion_next_step(state.get("campaign_id")),
         }
         if camp_ctx is not None:
             res["campaign_context"] = camp_ctx
@@ -325,6 +493,15 @@ def submit_evidence(session_id: str, evidence: dict[str, Any]) -> dict[str, Any]
     stage = state["stage"]
     if stage == "complete":
         return {"advanced": False, "message": "Session is already complete."}
+
+    campaign_id = state.get("campaign_id")
+    if campaign_id and _checkpoint_state(load_campaign(campaign_id))["checkpoint_pending"]:
+        return {"advanced": False, "stage": stage, "error": "Campaign checkpoint is pending user approval."}
+    assigned_kernel = state.get("kernel_name")
+    if campaign_id and not assigned_kernel:
+        assigned_kernel = load_campaign(campaign_id).get("sessions", {}).get(session_id, {}).get("kernel_name")
+    if stage == "hotspot" and assigned_kernel and evidence.get("kernel_name") != assigned_kernel:
+        return {"advanced": False, "stage": stage, "error": "Hotspot must match the session's assigned kernel."}
 
     ok, msg, normalized = verify_evidence(stage, evidence, state, profile)
     if not ok:
@@ -364,7 +541,7 @@ def submit_evidence(session_id: str, evidence: dict[str, Any]) -> dict[str, Any]
     if normalized.get("portability_advisories"):
         result["portability_advisories"] = normalized["portability_advisories"]
     if next_stage == "complete":
-        result["next_step"] = "Call export_report to generate the final Markdown porting summary."
+        result["next_step"] = _completion_next_step(state.get("campaign_id"))
     else:
         result.update(profile.stage_guidance[next_stage])
         camp_ctx = _campaign_context(state.get("campaign_id"))
@@ -378,6 +555,11 @@ def reset_stage(session_id: str, stage: str, reason: str = "") -> dict[str, Any]
     if stage not in STAGES or stage == "complete":
         raise ValueError(f"Invalid stage '{stage}'.")
     state = load_session(session_id)
+    if state["stage"] == "complete" and state.get("campaign_id"):
+        camp = load_campaign(state["campaign_id"])
+        if session_id in camp.get("checkpoint_reviewed_sessions", []):
+            camp["checkpoint_reviewed_sessions"].remove(session_id)
+            save_campaign(state["campaign_id"], camp)
     current_idx = STAGES.index(state["stage"])
     target_idx = STAGES.index(stage)
     if target_idx > current_idx:
@@ -421,8 +603,11 @@ def log_finding(
     entry = {
         "id": len(state["findings"]) + 1,
         "session_id": session_id,
+        "generation_id": state.get("generation_id"),
         "campaign_id": state.get("campaign_id"),
         "target": state["target"],
+        "project_path": state.get("project_path"),
+        "kernel_name": state.get("kernel_name") or state.get("evidence", {}).get("hotspot", {}).get("kernel_name"),
         "stage": state["stage"],
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "category": category,
@@ -433,8 +618,14 @@ def log_finding(
     }
     state["findings"].append(entry)
     save_session(session_id, state)
-    append_global_finding(entry)
+    write_findings_projection(session_id)
     return {"logged": True, "finding_id": entry["id"], "stage": state["stage"]}
+
+@_tool()
+def rebuild_findings_projection(session_id: str) -> dict[str, Any]:
+    """Rebuild a session findings view from its authoritative saved records."""
+    path = write_findings_projection(session_id)
+    return {"session_id": session_id, "path": str(path)}
 
 @_tool(read_only=True)
 def search_past_findings(

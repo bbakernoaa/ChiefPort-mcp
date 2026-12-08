@@ -105,5 +105,41 @@ See `mcp.example.json` for configuring `chiefport-mcp` alongside `omd-mcp`:
 ## Exposed MCP Tools (13)
 
 - **Session Lifecycle & Gates**: `init_session`, `list_sessions`, `get_status`, `audit_fortran_subroutine`, `submit_evidence`, `reset_stage`, `export_report`
-- **Multi-Kernel Campaigns**: `init_campaign`, `list_campaigns`, `get_campaign_status`, `register_portable_view`
+- **Multi-Kernel Campaigns**: `init_campaign`, `list_campaigns`, `get_campaign_status`, `register_portable_view`, `configure_checkpoint`, `assign_legacy_session`, `request_round_checkpoint`, `acknowledge_checkpoint`
+
+Campaigns accept `checkpoint="kernel"`, `"batch"`, `"round"` (default), or
+`"campaign"`. For `batch`, pass a positive integer `batch_size`; omit it for
+other choices. Sessions reserve a queued kernel at initialization; pass
+`kernel_name` explicitly or omit it to reserve the first available kernel.
+Completed sessions determine kernel and batch boundaries on resume. The agent
+calls `request_round_checkpoint` after assessment for a round boundary, then
+calls `acknowledge_checkpoint` only after the user explicitly approves.
+Use `configure_checkpoint` to change the preference; a pending review cannot
+be bypassed by changing it. Use `assign_legacy_session` to associate an older
+unassigned session with a queued kernel before starting more sessions.
+While a checkpoint is pending, new sessions and evidence submission are
+blocked. The server cannot independently verify human approval or detect a
+round boundary; the agent remains responsible for both. Evidence validation
+and other approval requirements still apply.
 - **Institutional Porting Memory**: `log_finding`, `search_past_findings`
+
+### Findings and artifact locations
+
+ChiefPort uses `CHIEFPORT_HOME` (default `~/.chiefport`) for `sessions/`,
+`campaigns/`, and `findings/{session_id}/findings.json`. Session state is the
+authoritative source for new findings; the per-session file is a readable,
+rebuildable view. If a projection is missing or damaged, call
+`rebuild_findings_projection(session_id)`; a failure after session save means
+the record may already exist, so search before retrying a write. The legacy
+`findings_log.jsonl` remains in place and is searched alongside session state.
+`search_past_findings` searches across projects in that same root and includes
+source session, project and kernel when known (`null` when unavailable).
+Session generations have distinct IDs; before a standalone session is overwritten,
+its findings are retained under `archive/sessions/`. Ambiguous same-generation
+identities are returned with `identity_conflict: true` so unrelated searches
+continue; malformed legacy data produces an error and is retained for inspection.
+
+The Nsight porting skill keeps project-local scripts, logs, reports and profiles
+under `.nsight-ai-port/`; see its `references/artifact-layout.md` for the new
+layout and legacy path rules. These locations are separate from ChiefPort's
+shared state. Host-only results do not establish GPU verification.
