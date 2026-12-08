@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "chiefport-mcp": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--pull=never",
+        "-v",
+        "/ABSOLUTE/PATH/TO/PORTING/PROJECT:/workspace:ro",
+        "-v",
+        "chiefport-state:/state",
+        "chiefport-mcp:local"
+      ]
+    }
+  }
+}

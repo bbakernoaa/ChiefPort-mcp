@@ -1,0 +1,5 @@
+name: omd-mcp
+title: OMD MCP Server
+type: server
+image: omd-mcp:latest
+description: Local OMD MCP server
