@@ -3,6 +3,7 @@ import json
 import os
 import re
 import tempfile
+from uuid import uuid4
 from filelock import FileLock
 from pathlib import Path
 from typing import Any
@@ -169,30 +170,91 @@ def append_global_finding(entry: dict[str, Any]) -> None:
     with flog.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
 
+def write_findings_projection(session_id: str) -> Path:
+    """Rebuild the per-session view from authoritative session state."""
+    state = load_session(session_id)
+    root = (_base_dir() / "findings").resolve()
+    if not root.is_relative_to(_base_dir()):
+        raise ValueError("Finding projection root escapes storage root.")
+    target = _safe_json_path(root, session_id, "session_id")
+    directory = target.with_suffix("")
+    if not directory.resolve().is_relative_to(root):
+        raise ValueError("Finding projection path escapes storage root.")
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "findings.json"
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("Finding projection path escapes storage root.")
+    _atomic_write_json(path, {"session_id": session_id, "findings": state.get("findings", [])})
+    return path
+
+
+def archive_session(state: dict[str, Any]) -> None:
+    """Preserve session findings before a standalone session is overwritten."""
+    if not state.get("findings"):
+        return
+    root = (_base_dir() / "archive" / "sessions").resolve()
+    if not root.is_relative_to(_base_dir()):
+        raise ValueError("Session archive escapes storage root.")
+    root.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(root / f"{uuid4().hex}.json", state)
+
+
 def search_findings(
     query: str,
     category: str | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    flog = _findings_log()
-    if limit <= 0 or not flog.is_file():
+    if limit <= 0:
         return []
     tokens = query.lower().split()
     if not tokens and category is None:
         return []
-    matches: list[dict[str, Any]] = []
-    for line in flog.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
+    records: dict[str, dict[str, Any]] = {}
+
+    def add(item: dict[str, Any], source: str) -> None:
+        if not isinstance(item, dict) or not isinstance(item.get("session_id"), str) or not isinstance(item.get("id"), int):
+            raise ValueError(f"Malformed finding in {source}.")
+        fingerprint = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        records[fingerprint] = item
+
+    flog = _findings_log()
+    if flog.is_file():
+        for number, line in enumerate(flog.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Malformed legacy findings log at line {number}.") from exc
+            add(item, f"legacy log line {number}")
+
+    roots = [_sessions_dir(), _base_dir() / "archive" / "sessions"]
+    for directory in roots:
+        if not directory.is_dir():
             continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+        for path in sorted(directory.glob("*.json")):
+            try:
+                state = json.loads(path.read_text(encoding="utf-8"))
+                for item in state.get("findings", []):
+                    add(item, str(path))
+            except (json.JSONDecodeError, AttributeError, TypeError) as exc:
+                raise ValueError(f"Malformed session findings in {path}.") from exc
+    identities: dict[tuple[Any, Any, Any], int] = {}
+    for item in records.values():
+        key = (item["session_id"], item.get("generation_id"), item["id"])
+        identities[key] = identities.get(key, 0) + 1
+    matches = []
+    for item in records.values():
         if category and item.get("category") != category:
             continue
-        haystack = (
-            f"{item.get('summary', '')} {item.get('details', '')} {item.get('target', '')}"
-        ).lower()
-        if all(tok in haystack for tok in tokens):
-            matches.append(item)
+        haystack = f"{item.get('summary', '')} {item.get('details', '')} {item.get('target', '')}".lower()
+        if all(token in haystack for token in tokens):
+            result = dict(item)
+            result.setdefault("project_path", None)
+            result.setdefault("kernel_name", None)
+            key = (item["session_id"], item.get("generation_id"), item["id"])
+            if identities[key] > 1:
+                result["identity_conflict"] = True
+            matches.append(result)
+    matches.sort(key=lambda x: (str(x.get("timestamp", "")), x["session_id"], x["id"]))
     return matches[-limit:]
